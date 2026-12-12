@@ -1,5 +1,6 @@
 'use client';
 
+import { isFailedAnalysis } from './analysis-text';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Sparkles, Brain, Square, Trash2, RefreshCw } from 'lucide-react';
 import MarkdownBlock from '@/components/MarkdownBlock';
@@ -196,6 +197,15 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
     if (existing && (existing.status === 'loading' || existing.status === 'streaming')) {
       return;
     }
+    // Re-running a cached analysis: remember the old one so a failed run can't lose it.
+    const previous = existing && existing.status === 'done' ? existing : undefined;
+    const keepPrevious = (reason: string) => {
+      if (!previous) return false;
+      setAnalyses(prev => ({ ...prev, [key]: previous }));
+      setToast({ kind: 'error', text: `Re-run failed, kept the earlier analysis: ${reason}` });
+      setTimeout(() => setToast(null), 5000);
+      return true;
+    };
     const abort = new AbortController();
     setAnalyses(prev => ({ ...prev, [key]: { status: 'loading', text: '', abort } }));
 
@@ -213,6 +223,7 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
 
       if (!res.ok || !res.body) {
         const detail = await res.text().catch(() => '');
+        if (keepPrevious(detail.trim() || `HTTP ${res.status}`)) return;
         setAnalyses(prev => ({
           ...prev,
           [key]: { status: 'error', message: detail || `HTTP ${res.status}` },
@@ -242,26 +253,32 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
         }));
       }
 
+      if (isFailedAnalysis(text) && keepPrevious(text.trim().slice(0, 160) || 'no output')) return;
       const cachedAt = new Date().toISOString();
       setAnalyses(prev => ({ ...prev, [key]: { status: 'done', text, model, wikiPages, cachedAt } }));
-      if (text.trim()) persistAnalysis(key, text, model, wikiPages);
+      if (!isFailedAnalysis(text)) persistAnalysis(key, text, model, wikiPages);
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
         const final = analysesRef.current[key];
         const text = final && 'text' in final ? final.text : '';
         const model = final && 'model' in final ? final.model : undefined;
         const wikiPages = final && 'wikiPages' in final ? final.wikiPages : undefined;
+        if (isFailedAnalysis(text) && previous) {
+          setAnalyses(prev => ({ ...prev, [key]: previous }));
+          return;
+        }
         const cachedAt = new Date().toISOString();
         setAnalyses(prev => ({ ...prev, [key]: { status: 'done', text, model, wikiPages, cachedAt } }));
-        if (text.trim()) persistAnalysis(key, text, model, wikiPages);
+        if (!isFailedAnalysis(text)) persistAnalysis(key, text, model, wikiPages);
         return;
       }
+      if (keepPrevious(err instanceof Error ? err.message : 'unknown error')) return;
       setAnalyses(prev => ({
         ...prev,
         [key]: { status: 'error', message: err instanceof Error ? err.message : 'unknown error' },
       }));
     }
-  }, [persistAnalysis]);
+  }, [persistAnalysis, setToast]);
 
   const stopAnalysis = useCallback((entry: TranscriptEntry) => {
     const a = analysesRef.current[videoIdFor(entry.url)];
@@ -451,6 +468,7 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
                       <>
                         <button
                           type="button"
+                          title="Run the analysis again with the current wiki and model. The earlier one is kept if this fails."
                           onClick={() => startAnalysis(t)}
                           className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] uppercase px-2.5 py-1.5 rounded cursor-pointer"
                           style={{
@@ -460,7 +478,7 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
                           }}
                         >
                           <RefreshCw size={11} strokeWidth={1.8} />
-                          Refresh Analysis
+                          Re-run Analysis
                         </button>
                         <span
                           className="text-[10px] tracking-wider uppercase"

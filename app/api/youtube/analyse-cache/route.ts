@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isFailedAnalysis } from '@/features/youtube/analysis-text';
 import { readAnalyses, writeAnalysis } from '@/features/youtube/analysis-cache';
 
 export const dynamic = 'force-dynamic';
@@ -24,6 +25,9 @@ export async function PUT(req: Request) {
   const analysis = (body.analysis || '').trim();
   if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 });
   if (!analysis) return NextResponse.json({ error: 'analysis required' }, { status: 400 });
+  if (isFailedAnalysis(analysis)) {
+    return NextResponse.json({ error: 'refusing to cache a failed analysis' }, { status: 400 });
+  }
 
   try {
     await writeAnalysis('youtube', id, {
