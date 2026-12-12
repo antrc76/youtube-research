@@ -123,6 +123,13 @@ them, and lists the pages it used under the analysis. A prompt containing wiki
 text is never sent to Anthropic — if no local model can take it you get an error.
 Your wiki lives outside this repo and is never committed.
 
+**LM Studio** (`LMSTUDIO_HOST`, optional): any OpenAI-compatible local server,
+e.g. `http://127.0.0.1:1234/v1` with `LMSTUDIO_MODEL=qwen/qwen3.6-35b-a3b`. When
+set it replaces Ollama as the local model. Reasoning models spend output tokens
+thinking, so `LMSTUDIO_MAX_TOKENS` defaults to 16384, and before each request the
+app checks the loaded context window (via LM Studio's `/api/v0/models`) is big
+enough for prompt + reply, telling you the `lms load` command if not.
+
 **Save-to-playlist queue** (`features/youtube/queue-poller.ts`, started from
 `instrumentation.ts`): optional, and off unless *all* of
 `YOUTUBE_QUEUE_PLAYLIST_ID`, `YOUTUBE_OAUTH_CLIENT_PATH`, and

@@ -1,8 +1,21 @@
+import { createThinkStripper } from './think-strip';
+
 const ANTHROPIC_API = 'https://api.anthropic.com/v1/messages';
 const SONNET_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
 
 const OLLAMA_HOST = (process.env.OLLAMA_HOST || 'http://127.0.0.1:11434').replace(/\/+$/, '');
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'mistral:7b';
+
+// LM Studio (OpenAI-compatible server). Enabled when LMSTUDIO_HOST is set; it
+// then replaces Ollama as the local model. Qwen3.x "thinks" before answering and
+// those reasoning tokens count against max_tokens, so allow plenty of output.
+const LMSTUDIO_HOST = (process.env.LMSTUDIO_HOST || '').trim().replace(/\/+$/, '');
+const LMSTUDIO_MODEL = process.env.LMSTUDIO_MODEL || 'qwen/qwen3.6-35b-a3b';
+export const LMSTUDIO_MAX_TOKENS = Number(process.env.LMSTUDIO_MAX_TOKENS) || 16384;
+
+export function lmStudioEnabled(): boolean {
+  return LMSTUDIO_HOST !== '';
+}
 
 // Token budget for the local model before routing to Anthropic instead —
 // small local models lose coherence on large prompts. Estimated as chars / 4,
@@ -34,6 +47,8 @@ export interface ChatRequest {
    * ever go to a local model — never to Anthropic, even when it is large.
    */
   localOnly?: boolean;
+  /** Max output tokens (LM Studio). Defaults to LMSTUDIO_MAX_TOKENS. */
+  maxTokens?: number;
 }
 
 /** Context window to request from Ollama: at least 8192, grown to fit the prompt. */
@@ -122,6 +137,149 @@ export function ollamaStream(req: ChatRequest): StreamResult {
   });
 
   return { stream, model: `ollama:${OLLAMA_MODEL}` };
+}
+
+/** LM Studio's native API lives next to /v1: http://host:1234/v1 -> http://host:1234/api/v0 */
+function lmStudioNativeUrl(suffix: string): string {
+  return LMSTUDIO_HOST.replace(/\/v1$/, '') + '/api/v0' + suffix;
+}
+
+function promptTokenEstimate(req: ChatRequest): number {
+  // chars/4 runs low for code and non-English text; pad by 15%.
+  const raw = estimateTokens(req.system ?? '') + req.messages.reduce((n, m) => n + estimateTokens(m.content), 0);
+  return Math.ceil(raw * 1.15);
+}
+
+/**
+ * Check LM Studio is reachable, has the model loaded, and that the loaded
+ * context window fits prompt + reply. Returns an error message, or null if OK.
+ * Only meaningful when LM Studio is enabled.
+ */
+export async function preflightLmStudio(req: ChatRequest): Promise<string | null> {
+  if (!lmStudioEnabled()) return null;
+  let info: { state?: string; loaded_context_length?: number; max_context_length?: number } | null = null;
+  try {
+    const res = await fetch(lmStudioNativeUrl(`/models/${LMSTUDIO_MODEL}`), { signal: AbortSignal.timeout(5000) });
+    if (res.status === 404) {
+      return `LM Studio does not have model "${LMSTUDIO_MODEL}" (check LMSTUDIO_MODEL).`;
+    }
+    if (!res.ok) return `LM Studio answered HTTP ${res.status} at ${LMSTUDIO_HOST}.`;
+    info = await res.json();
+  } catch (e) {
+    return `LM Studio is not reachable at ${LMSTUDIO_HOST} (${e instanceof Error ? e.message : 'unknown'}). Start it with: lms server start`;
+  }
+  if (info?.state !== 'loaded') {
+    return `LM Studio has "${LMSTUDIO_MODEL}" but it is not loaded. Load it with: lms load ${LMSTUDIO_MODEL} --context-length 65536`;
+  }
+  const ctx = info.loaded_context_length ?? 0;
+  const needed = promptTokenEstimate(req) + (req.maxTokens ?? LMSTUDIO_MAX_TOKENS);
+  if (ctx > 0 && needed > ctx) {
+    return `LM Studio's loaded context (${ctx} tokens) is too small: this request needs about ${needed} (prompt + ${req.maxTokens ?? LMSTUDIO_MAX_TOKENS} output). Reload with a larger window: lms load ${LMSTUDIO_MODEL} --context-length ${Math.min(info.max_context_length ?? 131072, Math.ceil(needed / 8192) * 8192)}`;
+  }
+  return null;
+}
+
+/** OpenAI-compatible streaming chat against LM Studio. Reasoning tokens are dropped; only the answer is emitted. */
+export function lmStudioStream(req: ChatRequest): StreamResult {
+  const messages = req.system
+    ? [{ role: 'system', content: req.system }, ...req.messages]
+    : req.messages;
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      const emit = (s: string) => controller.enqueue(encoder.encode(s));
+
+      let upstream: Response;
+      try {
+        upstream = await fetch(`${LMSTUDIO_HOST}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: LMSTUDIO_MODEL,
+            stream: true,
+            temperature: 0.4,
+            max_tokens: req.maxTokens ?? LMSTUDIO_MAX_TOKENS,
+            messages,
+          }),
+        });
+      } catch (e) {
+        emit(`\n[error: LM Studio fetch failed — ${e instanceof Error ? e.message : 'unknown'}]\n`);
+        controller.close();
+        return;
+      }
+
+      if (!upstream.ok || !upstream.body) {
+        const detail = await upstream.text().catch(() => '');
+        emit(`\n[error: LM Studio ${upstream.status}: ${detail.slice(0, 200)}]\n`);
+        controller.close();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      let buffer = '';
+      let sawAnswer = false;
+      let finish: string | null = null;
+      // Some builds inline reasoning as <think>…</think> in content; hide it.
+      const thinkStripper = createThinkStripper();
+      const pushContent = (chunk: string) => {
+        const out = thinkStripper.push(chunk);
+        if (out) { emit(out); sawAnswer = true; }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buffer.indexOf('\n')) !== -1) {
+            const line = buffer.slice(0, idx).trim();
+            buffer = buffer.slice(idx + 1);
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const evt = JSON.parse(payload);
+              if (evt.error) {
+                emit(`\n[error: LM Studio — ${evt.error.message ?? JSON.stringify(evt.error).slice(0, 200)}]\n`);
+                continue;
+              }
+              const choice = evt.choices?.[0];
+              const c = choice?.delta?.content;
+              if (typeof c === 'string' && c) pushContent(c);
+              if (choice?.finish_reason) finish = choice.finish_reason;
+            } catch {
+              // partial / malformed line
+            }
+          }
+        }
+        const rest = thinkStripper.flush();
+        if (rest) { emit(rest); sawAnswer = true; }
+        if (!sawAnswer) {
+          emit(
+            finish === 'length'
+              ? `\n[error: LM Studio used all ${req.maxTokens ?? LMSTUDIO_MAX_TOKENS} output tokens reasoning and never wrote an answer — raise LMSTUDIO_MAX_TOKENS]\n`
+              : '\n[error: LM Studio returned no answer]\n',
+          );
+        } else if (finish === 'length') {
+          emit(`\n\n[truncated: hit the ${req.maxTokens ?? LMSTUDIO_MAX_TOKENS}-token output limit — raise LMSTUDIO_MAX_TOKENS]\n`);
+        }
+      } catch (e) {
+        emit(`\n[error: stream interrupted — ${e instanceof Error ? e.message : 'unknown'}]\n`);
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return { stream, model: `lmstudio:${LMSTUDIO_MODEL}` };
+}
+
+/** The configured local model: LM Studio if enabled, otherwise Ollama. */
+export function localStream(req: ChatRequest): StreamResult {
+  return lmStudioEnabled() ? lmStudioStream(req) : ollamaStream(req);
 }
 
 export function sonnetStream(req: ChatRequest): StreamResult | { error: Response } {
@@ -235,7 +393,11 @@ export function sonnetStream(req: ChatRequest): StreamResult | { error: Response
 export async function generateText(req: ChatRequest): Promise<{ text: string; model: string }> {
   const promptTokens = estimateTokens(req.system ?? '') + req.messages.reduce((n, m) => n + estimateTokens(m.content), 0);
   const useLocal = req.localOnly || promptTokens <= LOCAL_TOKEN_BUDGET;
-  const result = useLocal ? ollamaStream(req) : sonnetStream(req);
+  if (useLocal) {
+    const problem = await preflightLmStudio(req);
+    if (problem) throw new Error(problem);
+  }
+  const result = useLocal ? localStream(req) : sonnetStream(req);
 
   if ('error' in result) {
     const detail = await result.error.text().catch(() => 'LLM unavailable');

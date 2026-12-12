@@ -4,7 +4,8 @@ import {
   LOCAL_TOKEN_BUDGET,
   estimateTokens,
   generateText,
-  ollamaStream,
+  localStream,
+  preflightLmStudio,
   sonnetStream,
 } from './llm-stream';
 import {
@@ -129,7 +130,14 @@ export async function streamAnalysis(input: AnalyseInput): Promise<Response> {
   const messages = [{ role: 'user' as const, content: prompt }];
 
   const useLocal = localOnly || promptTokens <= LOCAL_TOKEN_BUDGET;
-  const result = useLocal ? ollamaStream({ messages, localOnly }) : sonnetStream({ messages });
+  if (useLocal) {
+    const problem = await preflightLmStudio({ messages, localOnly });
+    if (problem) {
+      // Wiki prompts never fall back to Anthropic: surface the problem instead.
+      return errorResponse(problem, 503);
+    }
+  }
+  const result = useLocal ? localStream({ messages, localOnly }) : sonnetStream({ messages });
 
   if ('error' in result) {
     // Sonnet path with no API key — return error as-is, no header
