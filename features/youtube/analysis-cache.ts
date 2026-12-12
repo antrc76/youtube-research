@@ -4,6 +4,8 @@ import path from 'path';
 export interface CachedAnalysis {
   analysis: string;
   model?: string;
+  /** Wiki pages that were in the prompt, when OBSIDIAN_WIKI_PATH is set. */
+  wikiPages?: string[];
   timestamp: string;
 }
 

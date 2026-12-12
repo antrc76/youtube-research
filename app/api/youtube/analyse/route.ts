@@ -34,11 +34,12 @@ export async function POST(req: Request) {
   const m = url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([a-zA-Z0-9_-]{11})/);
   if (m) displayName = `YouTube video ${m[1]}`;
 
-  return streamAnalysis({
+  return await streamAnalysis({
     kind: 'youtube',
     displayName,
     url,
     content,
     contentLabel: transcript ? 'video transcript' : 'video summary',
+    hint: summary || undefined,
   });
 }

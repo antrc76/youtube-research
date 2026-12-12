@@ -29,6 +29,19 @@ export interface ChatRequest {
   /** Mark the system block cacheable (Anthropic prompt caching). Ignored by Ollama. */
   cacheSystem?: boolean;
   messages: ChatMessage[];
+  /**
+   * The prompt contains private content (e.g. the Obsidian wiki). It must only
+   * ever go to a local model — never to Anthropic, even when it is large.
+   */
+  localOnly?: boolean;
+}
+
+/** Context window to request from Ollama: at least 8192, grown to fit the prompt. */
+export function ollamaNumCtx(req: ChatRequest): number {
+  const tokens =
+    estimateTokens(req.system ?? '') + req.messages.reduce((n, m) => n + estimateTokens(m.content), 0);
+  const needed = tokens + 2048 + 512; // reply budget + slack
+  return Math.max(8192, Math.ceil(needed / 4096) * 4096);
 }
 
 export function ollamaStream(req: ChatRequest): StreamResult {
@@ -52,7 +65,7 @@ export function ollamaStream(req: ChatRequest): StreamResult {
             stream: true,
             options: {
               temperature: 0.4,
-              num_ctx: 8192,
+              num_ctx: ollamaNumCtx(req),
               num_predict: 2048,
             },
             messages,
@@ -221,7 +234,7 @@ export function sonnetStream(req: ChatRequest): StreamResult | { error: Response
  */
 export async function generateText(req: ChatRequest): Promise<{ text: string; model: string }> {
   const promptTokens = estimateTokens(req.system ?? '') + req.messages.reduce((n, m) => n + estimateTokens(m.content), 0);
-  const useLocal = promptTokens <= LOCAL_TOKEN_BUDGET;
+  const useLocal = req.localOnly || promptTokens <= LOCAL_TOKEN_BUDGET;
   const result = useLocal ? ollamaStream(req) : sonnetStream(req);
 
   if ('error' in result) {

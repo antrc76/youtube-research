@@ -60,9 +60,9 @@ function shortDate(iso: string): string {
 
 type AnalysisState =
   | { status: 'idle' }
-  | { status: 'loading'; text: string; abort: AbortController; model?: string }
-  | { status: 'streaming'; text: string; abort: AbortController; model?: string }
-  | { status: 'done'; text: string; model?: string; cachedAt?: string }
+  | { status: 'loading'; text: string; abort: AbortController; model?: string; wikiPages?: string[] }
+  | { status: 'streaming'; text: string; abort: AbortController; model?: string; wikiPages?: string[] }
+  | { status: 'done'; text: string; model?: string; wikiPages?: string[]; cachedAt?: string }
   | { status: 'error'; message: string };
 
 function prettifyModel(m: string | undefined): string {
@@ -116,7 +116,7 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
       const res = await fetch('/api/youtube/analyse-cache', { cache: 'no-store' });
       const data = await res.json();
       const cached = data?.analyses as
-        | Record<string, { analysis: string; model?: string; timestamp: string }>
+        | Record<string, { analysis: string; model?: string; wikiPages?: string[]; timestamp: string }>
         | undefined;
       if (!cached) return;
       setAnalyses(prev => {
@@ -127,7 +127,7 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
           if (existing && (existing.status === 'loading' || existing.status === 'streaming')) {
             continue;
           }
-          next[id] = { status: 'done', text: v.analysis, model: v.model, cachedAt: v.timestamp };
+          next[id] = { status: 'done', text: v.analysis, model: v.model, wikiPages: v.wikiPages, cachedAt: v.timestamp };
         }
         return next;
       });
@@ -172,12 +172,12 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
     }
   };
 
-  const persistAnalysis = useCallback(async (key: string, text: string, model: string | undefined) => {
+  const persistAnalysis = useCallback(async (key: string, text: string, model: string | undefined, wikiPages?: string[]) => {
     try {
       const res = await fetch('/api/youtube/analyse-cache', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: key, analysis: text, model }),
+        body: JSON.stringify({ id: key, analysis: text, model, wikiPages }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -221,6 +221,13 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
       }
 
       const model = res.headers.get('x-analyse-model') || undefined;
+      let wikiPages: string[] | undefined;
+      try {
+        const raw = res.headers.get('x-analyse-wiki-pages');
+        if (raw) wikiPages = JSON.parse(decodeURIComponent(raw));
+      } catch {
+        wikiPages = undefined;
+      }
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let text = '';
@@ -231,21 +238,22 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
         text += decoder.decode(value, { stream: true });
         setAnalyses(prev => ({
           ...prev,
-          [key]: { status: 'streaming', text, abort, model },
+          [key]: { status: 'streaming', text, abort, model, wikiPages },
         }));
       }
 
       const cachedAt = new Date().toISOString();
-      setAnalyses(prev => ({ ...prev, [key]: { status: 'done', text, model, cachedAt } }));
-      if (text.trim()) persistAnalysis(key, text, model);
+      setAnalyses(prev => ({ ...prev, [key]: { status: 'done', text, model, wikiPages, cachedAt } }));
+      if (text.trim()) persistAnalysis(key, text, model, wikiPages);
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
         const final = analysesRef.current[key];
         const text = final && 'text' in final ? final.text : '';
         const model = final && 'model' in final ? final.model : undefined;
+        const wikiPages = final && 'wikiPages' in final ? final.wikiPages : undefined;
         const cachedAt = new Date().toISOString();
-        setAnalyses(prev => ({ ...prev, [key]: { status: 'done', text, model, cachedAt } }));
-        if (text.trim()) persistAnalysis(key, text, model);
+        setAnalyses(prev => ({ ...prev, [key]: { status: 'done', text, model, wikiPages, cachedAt } }));
+        if (text.trim()) persistAnalysis(key, text, model, wikiPages);
         return;
       }
       setAnalyses(prev => ({
@@ -565,6 +573,15 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
                           </span>
                         )}
                       </div>
+
+                      {'wikiPages' in a && a.wikiPages && a.wikiPages.length > 0 && (
+                        <div
+                          className="mb-2 text-[10px] tracking-wider"
+                          style={{ color: 'var(--text-dim)' }}
+                        >
+                          Wiki pages used: {a.wikiPages.join(' · ')}
+                        </div>
+                      )}
 
                       {a.status === 'error' ? (
                         <div style={{ color: 'var(--pink)' }}>Error: {a.message}</div>

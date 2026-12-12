@@ -13,7 +13,7 @@ export async function GET() {
 }
 
 export async function PUT(req: Request) {
-  let body: { id?: string; analysis?: string; model?: string };
+  let body: { id?: string; analysis?: string; model?: string; wikiPages?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -29,6 +29,9 @@ export async function PUT(req: Request) {
     await writeAnalysis('youtube', id, {
       analysis,
       model: body.model,
+      wikiPages: Array.isArray(body.wikiPages)
+        ? body.wikiPages.filter((x): x is string => typeof x === 'string').slice(0, 20)
+        : undefined,
       timestamp: new Date().toISOString(),
     });
     return NextResponse.json({ ok: true });

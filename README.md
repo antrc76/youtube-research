@@ -115,6 +115,14 @@ take against a short markdown description of who you are, if one exists at
 in — `profile.md` is gitignored, so your real one never gets committed.
 Leave it missing and the feature still works, just generically.
 
+**Optional Obsidian wiki** (`OBSIDIAN_WIKI_PATH`): point it at a folder with
+`index.md`, `about-me.md`, `projects/` and `topics/` pages
+(`features/youtube/wiki-context.ts`). "Analyse for me" then sends `index.md`
+and `about-me.md`, asks the local model to pick up to 5 relevant pages, includes
+them, and lists the pages it used under the analysis. A prompt containing wiki
+text is never sent to Anthropic — if no local model can take it you get an error.
+Your wiki lives outside this repo and is never committed.
+
 **Save-to-playlist queue** (`features/youtube/queue-poller.ts`, started from
 `instrumentation.ts`): optional, and off unless *all* of
 `YOUTUBE_QUEUE_PLAYLIST_ID`, `YOUTUBE_OAUTH_CLIENT_PATH`, and
