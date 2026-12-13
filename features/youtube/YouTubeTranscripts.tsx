@@ -74,6 +74,10 @@ function prettifyModel(m: string | undefined): string {
     const pretty = raw.charAt(0).toUpperCase() + raw.slice(1);
     return `${pretty} (local)`;
   }
+  if (m.startsWith('lmstudio:')) {
+    const id = m.slice(9).split('/').pop() ?? '';
+    return id.startsWith('qwen') ? 'Qwen (local)' : `${id} (local)`;
+  }
   if (m.startsWith('anthropic:')) {
     const id = m.slice(10);
     if (id.includes('sonnet')) return 'Sonnet (cloud)';
