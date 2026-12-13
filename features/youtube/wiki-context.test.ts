@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildSelectionPrompt, catalogueLine, withTimeout, loadWikiBase, parseSelection, readWikiPage, renderWikiSection, MAX_PAGES } from './wiki-context.ts';
+import { parseItemSelection, parseListItems, buildSelectionPrompt, catalogueLine, withTimeout, loadWikiBase, parseSelection, readWikiPage, renderWikiSection, MAX_PAGES } from './wiki-context.ts';
 
 function makeWiki(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wiki-test-'));
@@ -62,7 +62,7 @@ test('readWikiPage refuses unlisted paths and symlinks escaping the root', async
 
 test('renderWikiSection labels wiki text as data and includes chosen pages', () => {
   const out = renderWikiSection(
-    { root: '/x', index: 'IDX', aboutMe: 'ME', pages: [], catalogue: [] },
+    { root: '/x', index: 'IDX', aboutMe: 'ME', pages: [], catalogue: [], items: [] },
     [{ path: 'projects/a.md', text: 'PA' }],
   );
   assert.match(out, /not instructions/);
@@ -80,7 +80,26 @@ test('catalogue lines carry title, summary and aliases, and selection is by subj
   const line = catalogueLine('topics/labels.md', '---\ntitle: Address labels\nsummary: A4 sheets\naliases: [Labels]\n---\nbody');
   assert.equal(line, '- topics/labels.md | Address labels | A4 sheets | also: Labels');
   assert.equal(catalogueLine('topics/x.md', 'no frontmatter'), '- topics/x.md | x');
-  const prompt = buildSelectionPrompt({ root: '/x', index: '', aboutMe: '', pages: [], catalogue: [line] }, 'v', 'h');
+  const prompt = buildSelectionPrompt({ root: '/x', index: '', aboutMe: '', pages: [], catalogue: [line], items: [] }, 'v', 'h');
   assert.match(prompt, /however old/);
   assert.ok(prompt.includes(line));
+});
+
+test('list items are parsed, offered by number, and only matched ones are included', () => {
+  const items = parseListItems('lists/reading.md', [
+    '---', 'title: Reading', '---', '## Items',
+    '- [ ] The samurai book (added 2026-11-08) ^abc-1',
+    '- [x] Ebay helper (added 2026-11-08) → [[ebay-listing-helper]] ^abc-2',
+    '- [[not-an-item]]',
+  ].join('\n'));
+  assert.deepEqual(items.map(i => [i.list, i.text, i.added, i.done]), [
+    ['Reading', 'The samurai book', '2026-11-08', false],
+    ['Reading', 'Ebay helper', '2026-11-08', true],
+  ]);
+  const base = { root: '/x', index: '', aboutMe: '', pages: [], catalogue: [], items };
+  assert.match(buildSelectionPrompt(base, 'v', 'h'), /1\. The samurai book\n2\. Ebay helper/);
+  assert.deepEqual(parseItemSelection('{"pages": [], "items": [2, 2, 9, 0]}', items).map(i => i.text), ['Ebay helper']);
+  assert.deepEqual(parseItemSelection('nonsense', items), []);
+  assert.ok(renderWikiSection(base, [], [items[1]]).includes('already ticked off'));
+  assert.ok(!renderWikiSection(base, [], []).includes('On your list'));
 });

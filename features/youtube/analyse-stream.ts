@@ -11,10 +11,12 @@ import {
 import {
   buildSelectionPrompt,
   loadWikiBase,
+  parseItemSelection,
   parseSelection,
   readWikiPage,
   renderWikiSection,
   withTimeout,
+  type ListItem,
   type WikiBase,
 } from './wiki-context';
 
@@ -73,7 +75,7 @@ Give a personalised breakdown. Sections, in this order:
 
 **Watch-outs** — anything that would bite someone: dependencies, costs, security, model assumptions, integration friction.
 
-Markdown. No greeting, no sign-off. Lead with the verdict.${wikiSection ? ' Section order: Verdict, Your way vs. the video, then the rest.' : ''}`;
+Markdown. No greeting, no sign-off. Lead with the verdict.${wikiSection ? ' Section order: Verdict, On your list (only if list items were given), Your way vs. the video, then the rest.' : ''}`;
 }
 
 function errorResponse(message: string, status = 502): Response {
@@ -83,16 +85,19 @@ function errorResponse(message: string, status = 502): Response {
   });
 }
 
-/** Ask the (local) model which wiki pages matter for this video. */
-async function selectWikiPages(base: WikiBase, input: AnalyseInput): Promise<string[]> {
-  if (base.pages.length === 0) return [];
+/** Ask the (local) model which wiki pages and list items matter for this video. */
+async function selectFromWiki(
+  base: WikiBase,
+  input: AnalyseInput,
+): Promise<{ pages: string[]; items: ListItem[] }> {
+  if (base.pages.length === 0 && base.items.length === 0) return { pages: [], items: [] };
   const hint = (input.hint || input.content).slice(0, 3000);
   const { text } = await generateText({
     localOnly: true,
     noThink: true,
     messages: [{ role: 'user', content: buildSelectionPrompt(base, input.displayName, hint) }],
   });
-  return parseSelection(text, base.pages);
+  return { pages: parseSelection(text, base.pages), items: parseItemSelection(text, base.items) };
 }
 
 /**
@@ -102,8 +107,8 @@ async function selectWikiPages(base: WikiBase, input: AnalyseInput): Promise<str
  * correctly without re-implementing the routing logic.
  *
  * When OBSIDIAN_WIKI_PATH is set, index.md + about-me.md and up to 5 pages
- * the model picks are included, the prompt is marked local-only, and the
- * pages used are listed in `x-analyse-wiki-pages` (JSON, URI-encoded).
+ * the model picks are included (plus any list items it matches), the prompt is
+ * marked local-only, and the pages and items used are listed in `x-analyse-wiki-pages` (JSON, URI-encoded).
  */
 export async function streamAnalysis(input: AnalyseInput): Promise<Response> {
   const profile = await readProfile();
@@ -115,14 +120,19 @@ export async function streamAnalysis(input: AnalyseInput): Promise<Response> {
     const base = await loadWikiBase();
     if (base) {
       localOnly = true; // wiki text is in the prompt from here on — never leaves the machine
-      const picked = await selectWikiPages(base, input);
+      const picked = await selectFromWiki(base, input);
       const pages: { path: string; text: string }[] = [];
-      for (const rel of picked) {
+      for (const rel of picked.pages) {
         const text = await readWikiPage(base, rel);
         if (text !== null) pages.push({ path: rel, text });
       }
-      wikiSection = renderWikiSection(base, pages);
-      wikiPages = ['index.md', 'about-me.md', ...pages.map(p => p.path)];
+      wikiSection = renderWikiSection(base, pages, picked.items);
+      wikiPages = [
+        'index.md',
+        'about-me.md',
+        ...pages.map(p => p.path),
+        ...picked.items.map(it => `${it.path}: “${it.text.length > 60 ? `${it.text.slice(0, 60)}…` : it.text}”`),
+      ];
     }
   } catch (e) {
     return errorResponse(`wiki context failed — ${e instanceof Error ? e.message : 'unknown'}`);

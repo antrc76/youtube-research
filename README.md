@@ -120,7 +120,9 @@ Leave it missing and the feature still works, just generically.
 (`features/youtube/wiki-context.ts`). "Analyse for me" then sends `index.md`
 and `about-me.md`, asks the local model to pick up to 5 pages about the video's
 subject (from each page's title and summary, however old), includes them,
-compares what you did with what the video shows, and lists the pages it used. A prompt containing wiki
+compares what you did with what the video shows, and lists the pages it used.
+Tick-box items in `lists/*.md` are offered one by one; only items the video
+directly helps with are included, and the analysis says whether it answers them. A prompt containing wiki
 text is never sent to Anthropic — if no local model can take it you get an error.
 Your wiki lives outside this repo and is never committed.
 
