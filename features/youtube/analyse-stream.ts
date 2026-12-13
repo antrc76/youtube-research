@@ -73,7 +73,7 @@ Give a personalised breakdown. Sections, in this order:
 
 **Watch-outs** — anything that would bite someone: dependencies, costs, security, model assumptions, integration friction.
 
-Markdown. No greeting, no sign-off. Lead with the verdict.`;
+Markdown. No greeting, no sign-off. Lead with the verdict.${wikiSection ? ' Section order: Verdict, Your way vs. the video, then the rest.' : ''}`;
 }
 
 function errorResponse(message: string, status = 502): Response {
