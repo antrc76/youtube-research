@@ -89,6 +89,7 @@ async function selectWikiPages(base: WikiBase, input: AnalyseInput): Promise<str
   const hint = (input.hint || input.content).slice(0, 3000);
   const { text } = await generateText({
     localOnly: true,
+    noThink: true,
     messages: [{ role: 'user', content: buildSelectionPrompt(base, input.displayName, hint) }],
   });
   return parseSelection(text, base.pages);

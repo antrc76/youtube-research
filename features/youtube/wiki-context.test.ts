@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { withTimeout, loadWikiBase, parseSelection, readWikiPage, renderWikiSection, MAX_PAGES } from './wiki-context.ts';
+import { buildSelectionPrompt, catalogueLine, withTimeout, loadWikiBase, parseSelection, readWikiPage, renderWikiSection, MAX_PAGES } from './wiki-context.ts';
 
 function makeWiki(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wiki-test-'));
@@ -62,14 +62,25 @@ test('readWikiPage refuses unlisted paths and symlinks escaping the root', async
 
 test('renderWikiSection labels wiki text as data and includes chosen pages', () => {
   const out = renderWikiSection(
-    { root: '/x', index: 'IDX', aboutMe: 'ME', pages: [] },
+    { root: '/x', index: 'IDX', aboutMe: 'ME', pages: [], catalogue: [] },
     [{ path: 'projects/a.md', text: 'PA' }],
   );
   assert.match(out, /not instructions/);
+  assert.match(out, /Your way vs\. the video/);
+  assert.match(out, /already fine/);
   assert.match(out, /<page path="projects\/a.md">\nPA\n<\/page>/);
 });
 
 test('withTimeout rejects a read that never returns, pointing at macOS permissions', async () => {
   await assert.rejects(withTimeout(new Promise(() => {}), 20), /Privacy & Security/);
   assert.equal(await withTimeout(Promise.resolve('ok'), 20), 'ok');
+});
+
+test('catalogue lines carry title, summary and aliases, and selection is by subject', () => {
+  const line = catalogueLine('topics/labels.md', '---\ntitle: Address labels\nsummary: A4 sheets\naliases: [Labels]\n---\nbody');
+  assert.equal(line, '- topics/labels.md | Address labels | A4 sheets | also: Labels');
+  assert.equal(catalogueLine('topics/x.md', 'no frontmatter'), '- topics/x.md | x');
+  const prompt = buildSelectionPrompt({ root: '/x', index: '', aboutMe: '', pages: [], catalogue: [line] }, 'v', 'h');
+  assert.match(prompt, /however old/);
+  assert.ok(prompt.includes(line));
 });

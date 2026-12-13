@@ -49,6 +49,8 @@ export interface ChatRequest {
   localOnly?: boolean;
   /** Max output tokens (LM Studio). Defaults to LMSTUDIO_MAX_TOKENS. */
   maxTokens?: number;
+  /** Ask a reasoning model (LM Studio) to answer without thinking first. For short lookups. */
+  noThink?: boolean;
 }
 
 /** Context window to request from Ollama: at least 8192, grown to fit the prompt. */
@@ -201,6 +203,7 @@ export function lmStudioStream(req: ChatRequest): StreamResult {
             stream: true,
             temperature: 0.4,
             max_tokens: req.maxTokens ?? LMSTUDIO_MAX_TOKENS,
+            ...(req.noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}),
             messages,
           }),
         });
