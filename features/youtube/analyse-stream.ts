@@ -14,6 +14,7 @@ import {
   parseSelection,
   readWikiPage,
   renderWikiSection,
+  withTimeout,
   type WikiBase,
 } from './wiki-context';
 
@@ -24,9 +25,9 @@ import {
  */
 const PROFILE_PATH = process.env.PROFILE_PATH ?? path.join(process.cwd(), 'profile.md');
 
-function readProfile(): string {
+async function readProfile(): Promise<string> {
   try {
-    return fs.readFileSync(PROFILE_PATH, 'utf-8');
+    return await withTimeout(fs.promises.readFile(PROFILE_PATH, 'utf-8'));
   } catch {
     return '';
   }
@@ -104,20 +105,21 @@ async function selectWikiPages(base: WikiBase, input: AnalyseInput): Promise<str
  * pages used are listed in `x-analyse-wiki-pages` (JSON, URI-encoded).
  */
 export async function streamAnalysis(input: AnalyseInput): Promise<Response> {
-  const profile = readProfile();
+  const profile = await readProfile();
 
   let wikiSection = '';
   let wikiPages: string[] | null = null;
   let localOnly = false;
   try {
-    const base = loadWikiBase();
+    const base = await loadWikiBase();
     if (base) {
       localOnly = true; // wiki text is in the prompt from here on — never leaves the machine
       const picked = await selectWikiPages(base, input);
-      const pages = picked.flatMap(rel => {
-        const text = readWikiPage(base, rel);
-        return text === null ? [] : [{ path: rel, text }];
-      });
+      const pages: { path: string; text: string }[] = [];
+      for (const rel of picked) {
+        const text = await readWikiPage(base, rel);
+        if (text !== null) pages.push({ path: rel, text });
+      }
       wikiSection = renderWikiSection(base, pages);
       wikiPages = ['index.md', 'about-me.md', ...pages.map(p => p.path)];
     }

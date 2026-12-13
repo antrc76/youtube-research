@@ -28,19 +28,40 @@ export interface WikiBase {
   pages: string[];
 }
 
-function readCapped(file: string, cap: number): string {
-  const text = fs.readFileSync(file, 'utf-8');
+// A synchronous read of a folder macOS is protecting (e.g. ~/Documents before the
+// user has granted access) blocks until someone answers the privacy prompt, which
+// freezes the whole server. So every wiki read is async and time-limited.
+const readTimeoutMs = () => Number(process.env.WIKI_READ_TIMEOUT_MS) || 15000;
+
+export function withTimeout<T>(work: Promise<T>, ms: number = readTimeoutMs()): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            'timed out reading the wiki. macOS may be waiting for permission: allow the app under System Settings > Privacy & Security (Files and Folders, or Full Disk Access)',
+          ),
+        ),
+      ms,
+    );
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+async function readCapped(file: string, cap: number): Promise<string> {
+  const text = await withTimeout(fs.promises.readFile(file, 'utf-8'));
   return text.length > cap ? `${text.slice(0, cap)}\n[... truncated ...]` : text;
 }
 
-function listPages(root: string): string[] {
+async function listPages(root: string): Promise<string[]> {
   const out: string[] = [];
   for (const dir of SELECTABLE_DIRS) {
     let names: string[];
     try {
-      names = fs.readdirSync(path.join(root, dir));
-    } catch {
-      continue;
+      names = await withTimeout(fs.promises.readdir(path.join(root, dir)));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw e;
     }
     for (const n of names) {
       if (n.endsWith('.md') && !n.startsWith('.')) out.push(`${dir}/${n}`);
@@ -50,19 +71,19 @@ function listPages(root: string): string[] {
 }
 
 /** Returns null when no wiki is configured; throws if configured but unreadable. */
-export function loadWikiBase(): WikiBase | null {
+export async function loadWikiBase(): Promise<WikiBase | null> {
   const root = wikiRoot();
   if (!root) return null;
   try {
     return {
       root,
-      index: readCapped(path.join(root, 'index.md'), MAX_BASE_CHARS),
-      aboutMe: readCapped(path.join(root, 'about-me.md'), MAX_BASE_CHARS),
-      pages: listPages(root),
+      index: await readCapped(path.join(root, 'index.md'), MAX_BASE_CHARS),
+      aboutMe: await readCapped(path.join(root, 'about-me.md'), MAX_BASE_CHARS),
+      pages: await listPages(root),
     };
   } catch (e) {
     throw new Error(
-      `OBSIDIAN_WIKI_PATH is set but index.md / about-me.md could not be read: ${e instanceof Error ? e.message : 'unknown'}`,
+      `OBSIDIAN_WIKI_PATH is set but the wiki could not be read: ${e instanceof Error ? e.message : 'unknown'}`,
     );
   }
 }
@@ -123,14 +144,14 @@ export function parseSelection(reply: string, allowed: string[]): string[] {
 }
 
 /** Read a selected page. Refuses anything not in the allowed list or resolving outside the wiki root. */
-export function readWikiPage(base: WikiBase, rel: string): string | null {
+export async function readWikiPage(base: WikiBase, rel: string): Promise<string | null> {
   if (!base.pages.includes(rel)) return null;
   const full = path.resolve(base.root, rel);
   try {
-    const real = fs.realpathSync(full);
-    const realRoot = fs.realpathSync(base.root);
+    const real = await withTimeout(fs.promises.realpath(full));
+    const realRoot = await withTimeout(fs.promises.realpath(base.root));
     if (!real.startsWith(realRoot + path.sep)) return null;
-    return readCapped(real, MAX_PAGE_CHARS);
+    return await readCapped(real, MAX_PAGE_CHARS);
   } catch {
     return null;
   }
