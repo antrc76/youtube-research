@@ -9,6 +9,8 @@ const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'mistral:7b';
 // LM Studio (OpenAI-compatible server). Enabled when LMSTUDIO_HOST is set; it
 // then replaces Ollama as the local model. Qwen3.x "thinks" before answering and
 // those reasoning tokens count against max_tokens, so allow plenty of output.
+// To switch thinking off, LM Studio only honours `reasoning_effort: "none"`; it
+// silently ignores `chat_template_kwargs.enable_thinking`.
 const LMSTUDIO_HOST = (process.env.LMSTUDIO_HOST || '').trim().replace(/\/+$/, '');
 const LMSTUDIO_MODEL = process.env.LMSTUDIO_MODEL || 'qwen/qwen3.6-35b-a3b';
 export const LMSTUDIO_MAX_TOKENS = Number(process.env.LMSTUDIO_MAX_TOKENS) || 16384;
@@ -51,6 +53,10 @@ export interface ChatRequest {
   maxTokens?: number;
   /** Ask a reasoning model (LM Studio) to answer without thinking first. For short lookups. */
   noThink?: boolean;
+  /** LM Studio sampling temperature (default 0.4). */
+  temperature?: number;
+  /** Abort the LM Studio request after this long. */
+  timeoutMs?: number;
 }
 
 /** Context window to request from Ollama: at least 8192, grown to fit the prompt. */
@@ -181,6 +187,9 @@ export async function preflightLmStudio(req: ChatRequest): Promise<string | null
   return null;
 }
 
+export const REASONING_RETRY_NOTE =
+  "> **Note:** the model's reasoning ran past its limit, so this was written with reasoning switched off.\n\n";
+
 /** OpenAI-compatible streaming chat against LM Studio. Reasoning tokens are dropped; only the answer is emitted. */
 export function lmStudioStream(req: ChatRequest): StreamResult {
   const messages = req.system
@@ -193,87 +202,97 @@ export function lmStudioStream(req: ChatRequest): StreamResult {
       const decoder = new TextDecoder();
       const emit = (s: string) => controller.enqueue(encoder.encode(s));
 
-      let upstream: Response;
-      try {
-        upstream = await fetch(`${LMSTUDIO_HOST}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            model: LMSTUDIO_MODEL,
-            stream: true,
-            temperature: 0.4,
-            max_tokens: req.maxTokens ?? LMSTUDIO_MAX_TOKENS,
-            ...(req.noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}),
-            messages,
-          }),
-        });
-      } catch (e) {
-        emit(`\n[error: LM Studio fetch failed — ${e instanceof Error ? e.message : 'unknown'}]\n`);
-        controller.close();
-        return;
-      }
+      const maxTokens = req.maxTokens ?? LMSTUDIO_MAX_TOKENS;
 
-      if (!upstream.ok || !upstream.body) {
-        const detail = await upstream.text().catch(() => '');
-        emit(`\n[error: LM Studio ${upstream.status}: ${detail.slice(0, 200)}]\n`);
-        controller.close();
-        return;
-      }
+      /** One request. Returns 'exhausted' when reasoning used the whole budget before any answer. */
+      const attempt = async (noThink: boolean): Promise<'done' | 'exhausted'> => {
+        let upstream: Response;
+        try {
+          upstream = await fetch(`${LMSTUDIO_HOST}/chat/completions`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model: LMSTUDIO_MODEL,
+              stream: true,
+              temperature: req.temperature ?? 0.4,
+              max_tokens: maxTokens,
+              ...(noThink ? { reasoning_effort: 'none' } : {}),
+              messages,
+            }),
+            ...(req.timeoutMs ? { signal: AbortSignal.timeout(req.timeoutMs) } : {}),
+          });
+        } catch (e) {
+          emit(`\n[error: LM Studio fetch failed — ${e instanceof Error ? e.message : 'unknown'}]\n`);
+          return 'done';
+        }
 
-      const reader = upstream.body.getReader();
-      let buffer = '';
-      let sawAnswer = false;
-      let finish: string | null = null;
-      // Some builds inline reasoning as <think>…</think> in content; hide it.
-      const thinkStripper = createThinkStripper();
-      const pushContent = (chunk: string) => {
-        const out = thinkStripper.push(chunk);
-        if (out) { emit(out); sawAnswer = true; }
-      };
+        if (!upstream.ok || !upstream.body) {
+          const detail = await upstream.text().catch(() => '');
+          emit(`\n[error: LM Studio ${upstream.status}: ${detail.slice(0, 200)}]\n`);
+          return 'done';
+        }
 
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let idx: number;
-          while ((idx = buffer.indexOf('\n')) !== -1) {
-            const line = buffer.slice(0, idx).trim();
-            buffer = buffer.slice(idx + 1);
-            if (!line.startsWith('data:')) continue;
-            const payload = line.slice(5).trim();
-            if (!payload || payload === '[DONE]') continue;
-            try {
-              const evt = JSON.parse(payload);
-              if (evt.error) {
-                emit(`\n[error: LM Studio — ${evt.error.message ?? JSON.stringify(evt.error).slice(0, 200)}]\n`);
-                continue;
+        const reader = upstream.body.getReader();
+        let buffer = '';
+        let sawAnswer = false;
+        let finish: string | null = null;
+        // Some builds inline reasoning as <think>…</think> in content; hide it.
+        const thinkStripper = createThinkStripper();
+        const pushContent = (chunk: string) => {
+          const out = thinkStripper.push(chunk);
+          if (out) { emit(out); sawAnswer = true; }
+        };
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let idx: number;
+            while ((idx = buffer.indexOf('\n')) !== -1) {
+              const line = buffer.slice(0, idx).trim();
+              buffer = buffer.slice(idx + 1);
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const evt = JSON.parse(payload);
+                if (evt.error) {
+                  emit(`\n[error: LM Studio — ${evt.error.message ?? JSON.stringify(evt.error).slice(0, 200)}]\n`);
+                  continue;
+                }
+                const choice = evt.choices?.[0];
+                const c = choice?.delta?.content;
+                if (typeof c === 'string' && c) pushContent(c);
+                if (choice?.finish_reason) finish = choice.finish_reason;
+              } catch {
+                // partial / malformed line
               }
-              const choice = evt.choices?.[0];
-              const c = choice?.delta?.content;
-              if (typeof c === 'string' && c) pushContent(c);
-              if (choice?.finish_reason) finish = choice.finish_reason;
-            } catch {
-              // partial / malformed line
             }
           }
+          const rest = thinkStripper.flush();
+          if (rest) { emit(rest); sawAnswer = true; }
+          if (!sawAnswer) {
+            if (finish === 'length' && !noThink) return 'exhausted';
+            emit(
+              finish === 'length'
+                ? `\n[error: LM Studio hit the ${maxTokens}-token limit without writing an answer]\n`
+                : '\n[error: LM Studio returned no answer]\n',
+            );
+          } else if (finish === 'length') {
+            emit(`\n\n[truncated: hit the ${maxTokens}-token output limit]\n`);
+          }
+        } catch (e) {
+          emit(`\n[error: stream interrupted — ${e instanceof Error ? e.message : 'unknown'}]\n`);
         }
-        const rest = thinkStripper.flush();
-        if (rest) { emit(rest); sawAnswer = true; }
-        if (!sawAnswer) {
-          emit(
-            finish === 'length'
-              ? `\n[error: LM Studio used all ${req.maxTokens ?? LMSTUDIO_MAX_TOKENS} output tokens reasoning and never wrote an answer — raise LMSTUDIO_MAX_TOKENS]\n`
-              : '\n[error: LM Studio returned no answer]\n',
-          );
-        } else if (finish === 'length') {
-          emit(`\n\n[truncated: hit the ${req.maxTokens ?? LMSTUDIO_MAX_TOKENS}-token output limit — raise LMSTUDIO_MAX_TOKENS]\n`);
-        }
-      } catch (e) {
-        emit(`\n[error: stream interrupted — ${e instanceof Error ? e.message : 'unknown'}]\n`);
-      } finally {
-        controller.close();
+        return 'done';
+      };
+
+      if ((await attempt(Boolean(req.noThink))) === 'exhausted') {
+        emit(REASONING_RETRY_NOTE);
+        await attempt(true);
       }
+      controller.close();
     },
   });
 

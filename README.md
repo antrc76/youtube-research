@@ -122,7 +122,11 @@ and `about-me.md`, asks the local model to pick up to 5 pages about the video's
 subject (from each page's title and summary, however old), includes them,
 compares what you did with what the video shows, and lists the pages it used.
 Tick-box items in `lists/*.md` are offered one by one; only items the video
-directly helps with are included, and the analysis says whether it answers them. A prompt containing wiki
+directly helps with are included, and the analysis says whether it answers them.
+
+Choosing runs with the model's reasoning off. If it still fails, pages are
+matched by keyword and the analysis says so at the top. If the analysis itself
+spends its whole budget reasoning, it is retried once with reasoning off. A prompt containing wiki
 text is never sent to Anthropic — if no local model can take it you get an error.
 Your wiki lives outside this repo and is never committed.
 
