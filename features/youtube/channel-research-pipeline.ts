@@ -14,7 +14,7 @@ import { fetchTranscript } from './transcript';
  * for its own child-process version of this problem).
  */
 
-const MAX_VIDEOS = 40;
+const MAX_VIDEOS = 150;
 const CHUNK_CHAR_LIMIT = 80_000; // ~20k tokens at 4 chars/token
 const SLEEP_BETWEEN_VIDEOS_MS = 2_000; // be polite to the transcript endpoint
 

@@ -107,7 +107,7 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
 
   const loadTranscripts = useCallback(async () => {
     try {
-      const res = await fetch('/api/transcripts?limit=20', { cache: 'no-store' });
+      const res = await fetch('/api/transcripts?limit=100', { cache: 'no-store' });
       const data = await res.json();
       setItems(Array.isArray(data?.transcripts) ? data.transcripts : []);
       setNow(Date.now());
