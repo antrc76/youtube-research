@@ -30,3 +30,24 @@ Display the video's duration (in `MM:SS` or `HH:MM:SS` format) on its own line u
 ## Checks
 - `npm test` passes (existing tests + any new edge-case tests).
 - Manual verification: set `BUZZ_CHANNEL_ID` and `BUZZ_INCLUDE_WIKI=false`, enqueue a video, and confirm the brief message includes the duration line in the correct format.
+
+### Step A: Install dependencies and run tests
+- Run `npm ci` to install all dependencies.
+- Run `npm test` and report the result (all existing tests must pass).
+- Check: `npm test` exits with code 0.
+
+### Step B: Fix `fetchVideoDuration` to use YouTube Data API
+- The current `fetchVideoDuration` in `transcript.ts` calls the oEmbed endpoint, which does **not** return a `duration` field — it always returns `null`.
+- Use the YouTube Data API `videos.list` endpoint with `part=contentDetails` to get the `contentDetails.duration` field (ISO 8601 duration like `PT1H2M3S`).
+- Reuse the app's existing OAuth infrastructure in `google-auth.ts` (`getValidAccessToken()`) instead of an API key — this is the same OAuth used for the save-to-playground poller.
+- Read `google-auth.ts` and `youtube-data-api.ts` to understand the OAuth pattern, then implement the duration fetch inside `transcript.ts` (or a new module) that calls `getValidAccessToken()` and makes the `videos.list` call.
+- Check: `fetchVideoDuration('https://www.youtube.com/watch?v=...')` returns a positive number of seconds for a known video.
+
+### Step C: Add tests with a fake API response
+- Add tests in `transcript.test.ts` (or a new test file) that mock the YouTube Data API response.
+- Test three cases:
+  1. A video with `contentDetails.duration: 'PT12M34S'` → expect `754` seconds.
+  2. A video with `contentDetails.duration: 'PT1H2M34S'` → expect `3754` seconds.
+  3. A video with no `contentDetails` or no `duration` field → expect `null`.
+- These tests must **fail** if the duration-parsing line is never reached (i.e., they prove the fix works).
+- Check: all tests pass (`npm test`).
