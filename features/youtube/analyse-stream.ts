@@ -48,6 +48,10 @@ export interface AnalyseInput {
   contentLabel: string; // e.g. "video transcript" or "video summary"
   /** Short text used only to pick relevant wiki pages (the video's summary if available). */
   hint?: string;
+  /** Never send this prompt to Anthropic, whatever its size. */
+  localOnly?: boolean;
+  /** Set false to leave the wiki out. */
+  useWiki?: boolean;
 }
 
 function buildPrompt(input: AnalyseInput, profile: string, wikiSection = ''): string {
@@ -163,10 +167,10 @@ export async function streamAnalysis(input: AnalyseInput): Promise<Response> {
 
   let wikiSection = '';
   let wikiPages: string[] | null = null;
-  let localOnly = false;
+  let localOnly = input.localOnly ?? false;
   let note = '';
   try {
-    const base = await loadWikiBase();
+    const base = input.useWiki === false ? null : await loadWikiBase();
     if (base) {
       localOnly = true; // wiki text is in the prompt from here on — never leaves the machine
       const picked = await selectFromWiki(base, input);

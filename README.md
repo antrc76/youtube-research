@@ -166,6 +166,15 @@ few minutes — without opening this app at all.
 Both file paths are **never committed** — they're real credentials, kept
 entirely outside the repo by design (see `.gitignore`).
 
+### Posting queued videos to Buzz
+
+Set `BUZZ_CHANNEL_ID` and each video the queue summarises is posted to that
+Buzz channel: first the summary, then the "Analyse for me" text. Messages are
+piped into `BUZZ_POST_CMD`, a script of yours that sends standard input to the
+channel named in `POST_CHANNEL`. Failures are retried three times. The queue
+uses the local model only and covers the whole transcript. The Obsidian wiki is
+left out of posts unless `BUZZ_INCLUDE_WIKI=true`.
+
 ## Optional: Listen (ElevenLabs)
 
 Reads a video summary or a Channel Research synthesis aloud, via

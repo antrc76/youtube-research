@@ -9,13 +9,18 @@ import {
   recordFailure,
   countNotDone,
 } from './queue-db';
+import { summariseVideo } from './summarise-video';
+import { isModelUnavailable } from './local-jobs';
+import { buzzEnabled, postToBuzz } from './buzz-post';
+import { enqueueBuzz, processBuzzQueue } from './buzz-queue';
+import { analyseForBuzz } from './buzz-analyse';
 import { getValidAccessToken, isYoutubeOAuthConfigured } from './google-auth';
 
 /**
  * In-process poller for the save-to-playlist trigger: watches a YouTube
- * playlist, and for each video not yet summarised, calls the *existing*
- * YouTube Summaries entry point (POST /api/youtube) exactly as the UI does,
- * then removes the video from the playlist.
+ * playlist, summarises each new video with the local model, then removes it
+ * from the playlist. With BUZZ_CHANNEL_ID set, the summary and an analysis
+ * are then posted to Buzz (see buzz-queue.ts).
  *
  * Optional and off by default. Only starts if YOUTUBE_QUEUE_PLAYLIST_ID is
  * set AND both the OAuth env vars and the client-secret file they point to
@@ -120,22 +125,6 @@ async function deletePlaylistItem(playlistItemId: string, accessToken: string): 
   }
 }
 
-/** Calls the existing "give it a URL, get a stored summary" entry point over loopback HTTP, unmodified. */
-async function submitToExistingPipeline(videoId: string): Promise<void> {
-  const port = process.env.PORT || '3000';
-  const url = `https://www.youtube.com/watch?v=${videoId}`;
-  const res = await fetch(`http://127.0.0.1:${port}/api/youtube`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
-    signal: AbortSignal.timeout(3 * 60 * 1000),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.success) {
-    throw new Error(data?.error || `POST /api/youtube failed: ${res.status}`);
-  }
-}
-
 export interface ProcessDeps {
   dbPath: string;
   maxAttempts: number;
@@ -143,6 +132,8 @@ export interface ProcessDeps {
   submit: (videoId: string) => Promise<void>;
   /** Removes an item from the playlist. Throws on failure. */
   remove: (playlistItemId: string) => Promise<void>;
+  /** Called once a video is summarised and stored. */
+  onDone?: (videoId: string) => void;
 }
 
 /**
@@ -151,11 +142,12 @@ export interface ProcessDeps {
  * sqlite db without touching Google, the real database, or the HTTP layer.
  */
 export async function processQueueItem(item: PlaylistItem, deps: ProcessDeps): Promise<void> {
-  const { dbPath, maxAttempts, submit, remove } = deps;
+  const { dbPath, maxAttempts, submit, remove, onDone } = deps;
   const { videoId, title, playlistItemId } = item;
 
   if (isAlreadySummarized(dbPath, videoId)) {
     markDone(dbPath, videoId);
+    onDone?.(videoId);
     try {
       await remove(playlistItemId);
     } catch (err) {
@@ -191,6 +183,7 @@ export async function processQueueItem(item: PlaylistItem, deps: ProcessDeps): P
   try {
     await submit(videoId);
     markDone(dbPath, videoId);
+    onDone?.(videoId);
     try {
       await remove(playlistItemId);
     } catch (err) {
@@ -198,6 +191,11 @@ export async function processQueueItem(item: PlaylistItem, deps: ProcessDeps): P
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (isModelUnavailable(message)) {
+      // Not the video's fault: leave it pending without using up an attempt.
+      console.error(`${LOG_PREFIX} ${videoId} waiting for the local model:`, message);
+      return;
+    }
     const updated = recordFailure(dbPath, videoId, message, maxAttempts);
     if (updated.status === 'failed') {
       console.error(`${LOG_PREFIX} ${videoId} failed permanently after ${updated.attempts} attempt(s), left in playlist:`, message);
@@ -244,7 +242,10 @@ export async function runQueuePollOnce(): Promise<void> {
         await processQueueItem(item, {
           dbPath: DB_PATH,
           maxAttempts,
-          submit: (videoId) => submitToExistingPipeline(videoId),
+          submit: async (videoId) => {
+            await summariseVideo(`https://www.youtube.com/watch?v=${videoId}`, videoId, { localOnly: true });
+          },
+          onDone: (videoId) => { if (buzzEnabled()) enqueueBuzz(DB_PATH, videoId); },
           remove: (playlistItemId) => deletePlaylistItem(playlistItemId, accessToken),
         });
       } catch (err) {
@@ -260,6 +261,27 @@ export async function runQueuePollOnce(): Promise<void> {
     };
   } finally {
     state.pollInFlight = false;
+    // Not awaited: analysis takes minutes and "Check now" shouldn't wait for it.
+    void runBuzzQueue();
+  }
+}
+
+let buzzInFlight = false;
+
+async function runBuzzQueue(): Promise<void> {
+  if (buzzInFlight || !buzzEnabled()) return;
+  buzzInFlight = true;
+  try {
+    await processBuzzQueue({
+      dbPath: DB_PATH,
+      maxAttempts: parseInt(process.env.YOUTUBE_QUEUE_MAX_ATTEMPTS || '', 10) || 3,
+      analyse: analyseForBuzz,
+      post: postToBuzz,
+    });
+  } catch (err) {
+    console.error(`${LOG_PREFIX} Buzz run failed:`, err instanceof Error ? err.message : err);
+  } finally {
+    buzzInFlight = false;
   }
 }
 
