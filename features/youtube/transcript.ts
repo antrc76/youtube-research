@@ -44,16 +44,90 @@ export async function fetchVideoTitle(url: string): Promise<string | undefined> 
   }
 }
 
-/** Fetch the video's duration in seconds via the free oEmbed endpoint. */
+/**
+ * Fetch the video's duration in seconds via the YouTube Data API (videos.list
+ * with part=contentDetails), reusing the app's existing OAuth sign-in.
+ *
+ * If OAuth is not configured or the API call fails, returns null and logs
+ * the reason — the caller (buzz-queue.ts) simply omits the duration line.
+ */
 export async function fetchVideoDuration(url: string): Promise<number | null> {
-  try {
-    const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    const dur = data?.duration;
-    if (typeof dur === 'number' && dur > 0) return dur;
-    return null;
-  } catch {
+  const videoId = extractVideoId(url);
+  if (!videoId) {
+    console.error('[youtube/transcript] fetchVideoDuration: no video ID in', url);
     return null;
   }
+
+  let accessToken: string;
+  try {
+    const { getValidAccessToken } = await import('./google-auth');
+    accessToken = await getValidAccessToken();
+  } catch (err) {
+    console.error('[youtube/transcript] fetchVideoDuration: OAuth not configured —',
+      (err instanceof Error ? err.message : String(err)));
+    return null;
+  }
+
+  const apiUrl =
+    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(videoId)}&key=`;
+  // OAuth bearer token (no API key needed when using OAuth scopes).
+  const res = await fetch(apiUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    const msg = body && typeof body === 'object' && 'error' in body
+      ? (body as { error?: { message?: string } }).error?.message
+      : undefined;
+    console.error('[youtube/transcript] fetchVideoDuration: API error', res.status,
+      msg ?? '(no body)');
+    return null;
+  }
+
+  const data = await res.json();
+  const item = data?.items?.[0];
+  if (!item) {
+    console.error('[youtube/transcript] fetchVideoDuration: no items for video', videoId);
+    return null;
+  }
+  const durStr = item.contentDetails?.duration;
+  if (!durStr || typeof durStr !== 'string') {
+    console.error('[youtube/transcript] fetchVideoDuration: no duration field for video', videoId);
+    return null;
+  }
+
+  const seconds = parseIso8601Duration(durStr);
+  if (seconds === null) {
+    console.error('[youtube/transcript] fetchVideoDuration: could not parse duration', durStr);
+    return null;
+  }
+  return seconds;
+}
+
+/**
+ * Parse an ISO 8601 duration string (e.g. "PT1H2M3.5S") to total seconds.
+ * Returns null when the string doesn't match the expected pattern.
+ */
+function parseIso8601Duration(input: string): number | null {
+  const m = input.match(
+    /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/
+  );
+  if (!m) return null;
+  const years  = m[1] ? parseInt(m[1], 10) : 0;
+  const months = m[2] ? parseInt(m[2], 10) : 0;
+  const days   = m[3] ? parseInt(m[3], 10) : 0;
+  const hours  = m[4] ? parseInt(m[4], 10) : 0;
+  const minutes= m[5] ? parseInt(m[5], 10) : 0;
+  const secs   = m[6] ? parseFloat(m[6]) : 0;
+  return Math.floor(years * 365.25 * 86400)
+       + Math.floor(months * 30.44 * 86400)
+       + days * 86400
+       + hours * 3600
+       + minutes * 60
+       + secs;
 }
