@@ -96,3 +96,38 @@ test('the poster script gets the message on stdin and the channel in POST_CHANNE
   writeFileSync(script, '#!/bin/sh\nexit 3\n');
   await assert.rejects(postToBuzz('x'), /exit 3/);
 });
+
+test('durationLookup 754 produces 12:34 in the brief', async () => {
+  const { dbPath, sent, deps } = setup({ durationLookup: async () => 754 });
+  await processBuzzQueue(deps);
+  assert.equal(sent.length, 2);
+  assert.match(sent[0], /12:34/);
+  assert.equal(getBuzzRow(dbPath, ID)?.status, 'done');
+});
+
+test('durationLookup 3754 produces 1:02:34 in the brief', async () => {
+  const { dbPath, sent, deps } = setup({ durationLookup: async () => 3754 });
+  await processBuzzQueue(deps);
+  assert.equal(sent.length, 2);
+  assert.match(sent[0], /1:02:34/);
+  assert.equal(getBuzzRow(dbPath, ID)?.status, 'done');
+});
+
+test('durationLookup returning null omits the duration line', async () => {
+  const { dbPath, sent, deps } = setup({ durationLookup: async () => null });
+  await processBuzzQueue(deps);
+  assert.equal(sent.length, 2);
+  const noDurationRe = new RegExp(`Title[\\s\\S]*https:\/\\/youtu\\.be\/${ID}[\\s\\S]*Brief\\.`);
+  assert.match(sent[0], noDurationRe);
+  assert.doesNotMatch(sent[0], /\d+:\d+/);
+  assert.equal(getBuzzRow(dbPath, ID)?.status, 'done');
+});
+
+test('a throwing durationLookup still posts the summary', async () => {
+  const { dbPath, sent, deps } = setup({ durationLookup: async () => { throw new Error('network'); } });
+  await processBuzzQueue(deps);
+  assert.equal(sent.length, 2);
+  assert.match(sent[0], /Title[\s\S]*Brief\./);
+  assert.doesNotMatch(sent[0], /\d+:\d+/);
+  assert.equal(getBuzzRow(dbPath, ID)?.status, 'done');
+});

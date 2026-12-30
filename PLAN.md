@@ -43,6 +43,20 @@ Display the video's duration (in `MM:SS` or `HH:MM:SS` format) on its own line u
 - Read `google-auth.ts` and `youtube-data-api.ts` to understand the OAuth pattern, then implement the duration fetch inside `transcript.ts` (or a new module) that calls `getValidAccessToken()` and makes the `videos.list` call.
 - Check: `fetchVideoDuration('https://www.youtube.com/watch?v=...')` returns a positive number of seconds for a known video.
 
+### Step D: Add optional `durationLookup` to `BuzzDeps`
+- Add an optional `durationLookup?: (url: string) => Promise<number | null>` field to `BuzzDeps`.
+- Default it to `fetchVideoDuration` when not provided.
+- In `sendOne`, use `deps.durationLookup(video.url)` instead of `formatDuration(video)`.
+- If the lookup throws, catch the error and treat duration as `null` (no duration line).
+- Check: existing tests still pass (they don't provide durationLookup, so default behavior is unchanged).
+
+### Step E: Test the duration lookup override in `buzz-queue.test.ts`
+- Add a test that passes a fake `durationLookup` returning `754` and checks the posted message contains `12:34`.
+- Add a test that passes a fake `durationLookup` returning `3754` and checks the posted message contains `1:02:34`.
+- Add a test that passes a fake `durationLookup` returning `null` and checks the posted message has no duration line.
+- Add a test that passes a throwing `durationLookup` and checks the summary is still posted (without duration line).
+- Check: `npm test` passes.
+
 ### Step C: Add tests with a fake API response
 - Add tests in `transcript.test.ts` (or a new test file) that mock the YouTube Data API response.
 - Test three cases:

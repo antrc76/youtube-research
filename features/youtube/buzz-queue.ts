@@ -31,6 +31,8 @@ export interface BuzzDeps {
   /** Returns the analysis text for a video (cached or freshly written). */
   analyse: (videoId: string, video: Video) => Promise<string>;
   post: (message: string) => Promise<void>;
+  /** Optional custom duration lookup; defaults to `fetchVideoDuration`. */
+  durationLookup?: (url: string) => Promise<number | null>;
 }
 
 function withDb<T>(dbPath: string, fn: (db: Database.Database) => T): T {
@@ -93,7 +95,14 @@ async function sendOne(row: BuzzRow, deps: BuzzDeps): Promise<void> {
     return;
   }
   const title = video.title || row.video_id;
-  const duration = await formatDuration(video);
+  const lookup = deps.durationLookup ?? fetchVideoDuration;
+  let duration: string | null = null;
+  try {
+    const dur = await lookup(video.url);
+    if (dur) duration = formatSeconds(dur);
+  } catch {
+    // If the lookup throws, treat duration as null (no duration line).
+  }
   const durationLine = duration ? `\n${duration}` : '';
 
   if (!row.brief_sent) {
