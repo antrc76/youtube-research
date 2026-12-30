@@ -69,11 +69,18 @@ export async function fetchVideoDuration(url: string): Promise<number | null> {
   }
 
   const apiUrl =
-    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(videoId)}&key=`;
+    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(videoId)}`;
   // OAuth bearer token (no API key needed when using OAuth scopes).
-  const res = await fetch(apiUrl, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  let res: Response;
+  try {
+    res = await fetch(apiUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  } catch (err) {
+    console.error('[youtube/transcript] fetchVideoDuration: network error —',
+      (err instanceof Error ? err.message : String(err)));
+    return null;
+  }
   if (!res.ok) {
     let body: unknown;
     try {
@@ -89,7 +96,13 @@ export async function fetchVideoDuration(url: string): Promise<number | null> {
     return null;
   }
 
-  const data = await res.json();
+  let data: { items?: Array<{ contentDetails?: { duration?: string } }> };
+  try {
+    data = await res.json();
+  } catch {
+    console.error('[youtube/transcript] fetchVideoDuration: could not parse API response');
+    return null;
+  }
   const item = data?.items?.[0];
   if (!item) {
     console.error('[youtube/transcript] fetchVideoDuration: no items for video', videoId);
@@ -113,21 +126,25 @@ export async function fetchVideoDuration(url: string): Promise<number | null> {
  * Parse an ISO 8601 duration string (e.g. "PT1H2M3.5S") to total seconds.
  * Returns null when the string doesn't match the expected pattern.
  */
-function parseIso8601Duration(input: string): number | null {
+export function parseIso8601Duration(input: string): number | null {
   const m = input.match(
     /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/
   );
   if (!m) return null;
+  // PT with no actual time components (hours, minutes, seconds) is not valid.
+  if (m[4] === undefined && m[5] === undefined && m[6] === undefined) return null;
   const years  = m[1] ? parseInt(m[1], 10) : 0;
   const months = m[2] ? parseInt(m[2], 10) : 0;
   const days   = m[3] ? parseInt(m[3], 10) : 0;
   const hours  = m[4] ? parseInt(m[4], 10) : 0;
   const minutes= m[5] ? parseInt(m[5], 10) : 0;
   const secs   = m[6] ? parseFloat(m[6]) : 0;
-  return Math.floor(years * 365.25 * 86400)
-       + Math.floor(months * 30.44 * 86400)
-       + days * 86400
-       + hours * 3600
-       + minutes * 60
-       + secs;
+  return Math.floor(
+    years * 365.25 * 86400
+    + months * 30.44 * 86400
+    + days * 86400
+    + hours * 3600
+    + minutes * 60
+    + secs
+  );
 }
