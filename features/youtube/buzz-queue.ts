@@ -5,6 +5,7 @@
 import Database from 'better-sqlite3';
 import { assertNoStreamError, isModelUnavailable } from './local-jobs';
 import { splitMessage } from './buzz-post';
+import { fetchVideoDuration } from './transcript';
 
 export interface BuzzRow {
   video_id: string;
@@ -21,6 +22,7 @@ export interface Video {
   title: string;
   summary: string;
   transcript: string;
+  durationSec?: number;
 }
 
 export interface BuzzDeps {
@@ -91,9 +93,11 @@ async function sendOne(row: BuzzRow, deps: BuzzDeps): Promise<void> {
     return;
   }
   const title = video.title || row.video_id;
+  const duration = await formatDuration(video);
+  const durationLine = duration ? `\n${duration}` : '';
 
   if (!row.brief_sent) {
-    await deps.post(`**${title}**\n${video.url}\n\n${assertNoStreamError(video.summary)}`);
+    await deps.post(`**${title}**\n${video.url}${durationLine}\n\n${assertNoStreamError(video.summary)}`);
     update(dbPath, row.video_id, { brief_sent: 1 });
   }
 
@@ -109,6 +113,23 @@ async function sendOne(row: BuzzRow, deps: BuzzDeps): Promise<void> {
     update(dbPath, row.video_id, { analysis_parts_sent: i + 1 });
   }
   update(dbPath, row.video_id, { status: 'done', last_error: null });
+}
+
+/** Format seconds as MM:SS (or HH:MM:SS for videos over an hour). */
+function formatSeconds(sec: number): string {
+  const totalMinutes = Math.floor(sec / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  const seconds = Math.floor(sec % 60);
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+/** Fetch the video duration and return its formatted string, or null if unavailable. */
+async function formatDuration(video: Video): Promise<string | null> {
+  const dur = await fetchVideoDuration(video.url);
+  return dur ? formatSeconds(dur) : null;
 }
 
 export async function processBuzzQueue(deps: BuzzDeps): Promise<void> {

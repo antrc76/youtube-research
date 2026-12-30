@@ -43,3 +43,17 @@ export async function fetchVideoTitle(url: string): Promise<string | undefined> 
     return undefined;
   }
 }
+
+/** Fetch the video's duration in seconds via the free oEmbed endpoint. */
+export async function fetchVideoDuration(url: string): Promise<number | null> {
+  try {
+    const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const dur = data?.duration;
+    if (typeof dur === 'number' && dur > 0) return dur;
+    return null;
+  } catch {
+    return null;
+  }
+}
