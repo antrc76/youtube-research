@@ -2,7 +2,7 @@
 
 import { isFailedAnalysis } from './analysis-text';
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { Sparkles, Brain, Square, Trash2, RefreshCw } from 'lucide-react';
+import { Sparkles, Brain, Square, Trash2, RefreshCw, ArrowLeft, ExternalLink } from 'lucide-react';
 import MarkdownBlock from '@/components/MarkdownBlock';
 import ListenButton from '@/components/ListenButton';
 
@@ -53,6 +53,17 @@ function relativeTime(iso: string, now: number): string {
   return `${w}w ago`;
 }
 
+/** YouTube's public thumbnail (320x180) for a video, or null if the link has no video ID. */
+function thumbnailFor(url: string): string | null {
+  const id = videoIdFor(url);
+  return id === url ? null : `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+}
+
+/** The same video can be summarised twice, so the link alone doesn't identify an entry. */
+function entryKey(t: TranscriptEntry): string {
+  return `${t.ts}|${t.url}`;
+}
+
 function shortDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
@@ -95,7 +106,7 @@ interface Props {
 export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
   const [items, setItems] = useState<TranscriptEntry[] | null>(null);
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const [transcriptKey, setTranscriptKey] = useState<string | null>(null);
+  const [showTranscript, setShowTranscript] = useState(false);
   const [now, setNow] = useState<number>(() => Date.now());
   const [urlInput, setUrlInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -147,6 +158,41 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
     const t = setInterval(loadTranscripts, 60_000);
     return () => clearInterval(t);
   }, [loadTranscripts, loadCachedAnalyses]);
+
+  // The open video is part of the browser history, so the browser's Back button returns to the list.
+  useEffect(() => {
+    const syncFromHistory = () => {
+      const key = window.history.state?.ytVideo;
+      setOpenKey(typeof key === 'string' ? key : null);
+      setShowTranscript(false);
+    };
+    syncFromHistory();
+    window.addEventListener('popstate', syncFromHistory);
+    return () => window.removeEventListener('popstate', syncFromHistory);
+  }, []);
+
+  const openVideo = (entry: TranscriptEntry) => {
+    const key = entryKey(entry);
+    window.history.pushState({ ytVideo: key }, '', `#video-${videoIdFor(entry.url)}`);
+    setOpenKey(key);
+    setShowTranscript(false);
+  };
+
+  const closeVideo = () => window.history.back();
+
+  const selected = items?.find(t => entryKey(t) === openKey) ?? null;
+  const viewing = selected !== null;
+
+  // Stop the list scrolling behind the video screen, so it is where you left it on return.
+  useEffect(() => {
+    if (!viewing) return;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+      document.documentElement.style.overflow = '';
+    };
+  }, [viewing]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -299,8 +345,7 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: entry.url, ts: entry.ts }),
       });
-      setOpenKey(null);
-      setTranscriptKey(null);
+      window.history.back();
       await loadTranscripts();
     } catch {
       // silently ignore — list will refresh on next poll
@@ -371,19 +416,6 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
         </div>
       )}
 
-      <div
-        className="grid grid-cols-[108px_1fr_52px] sm:grid-cols-[260px_1fr_100px] gap-3 px-4 py-2.5 text-[13px] font-bold tracking-[0.2em] uppercase"
-        style={{
-          background: 'var(--bg-panel)',
-          borderBottom: '1px solid var(--border)',
-          color: 'var(--text-dim)',
-        }}
-      >
-        <span>VIDEO</span>
-        <span>SUMMARY</span>
-        <span className="text-right">TIME</span>
-      </div>
-
       {items === null ? (
         <div className="px-4 py-8 text-center text-xs" style={{ color: 'var(--text-dim)' }}>
           Loading…
@@ -393,87 +425,125 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
           No YouTube summaries yet. Paste a link above to generate one.
         </div>
       ) : (
-        items.map((t, i) => {
-          const open = openKey === t.url;
-          const cacheKey = videoIdFor(t.url);
-          const a = analyses[cacheKey];
-          const busy = a?.status === 'loading' || a?.status === 'streaming';
-          const cached = a?.status === 'done' && 'cachedAt' in a && a.cachedAt;
-          return (
-            <div
-              key={`${t.ts}-${i}`}
-              style={{
-                borderBottom: i < items.length - 1 ? '1px solid #ffffff07' : 'none',
-                background: i % 2 === 0 ? 'transparent' : '#ffffff03',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  if (open) {
-                    setOpenKey(null);
-                    setTranscriptKey(null);
-                  } else {
-                    setOpenKey(t.url);
-                  }
-                }}
-                className="w-full grid grid-cols-[108px_1fr_52px] sm:grid-cols-[260px_1fr_100px] gap-3 px-4 py-2.5 items-center text-xs text-left cursor-pointer transition-colors"
-                style={{
-                  background: 'transparent',
-                }}
-                onMouseEnter={e => {
-                  (e.currentTarget as HTMLButtonElement).style.background = '#ffffff05';
-                }}
-                onMouseLeave={e => {
-                  (e.currentTarget as HTMLButtonElement).style.background = 'transparent';
-                }}
-              >
-                <a
-                  href={t.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={e => e.stopPropagation()}
-                  className="font-mono truncate"
-                  style={{ color: 'var(--cyan)' }}
-                  title={t.title ?? t.url}
-                >
-                  {t.title ?? shortUrl(t.url)}
-                </a>
-                <span
-                  className="truncate"
-                  style={{ color: 'var(--text-muted)' }}
-                  title={t.summary}
-                >
-                  {t.summary}
-                </span>
-                <span
-                  className="font-mono tabular-nums text-right"
-                  style={{ color: 'var(--text-dim)' }}
-                >
-                  {relativeTime(t.ts, now)}
-                </span>
-              </button>
-              {open && (
-                <div
-                  className="px-4 pb-4 pt-1 text-xs"
-                  style={{ background: '#ffffff04' }}
+        <ul className="grid grid-cols-2 sm:grid-cols-3 gap-4 p-4">
+          {items.map((t, i) => {
+            const thumbnail = thumbnailFor(t.url);
+            return (
+              <li key={`${t.ts}-${i}`}>
+                <button
+                  type="button"
+                  onClick={() => openVideo(t)}
+                  className="w-full text-left cursor-pointer space-y-2 transition-opacity hover:opacity-80"
                 >
                   <div
-                    className="whitespace-pre-wrap leading-relaxed"
-                    style={{ color: 'var(--text)' }}
+                    className="aspect-video rounded overflow-hidden"
+                    style={{ background: 'var(--bg-panel)', border: '1px solid var(--border)' }}
                   >
-                    {t.summary}
+                    {thumbnail && (
+                      // A plain img: the picture comes straight from YouTube, with no image processing here.
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={thumbnail} alt="" loading="lazy" className="w-full h-full object-cover" />
+                    )}
                   </div>
+                  <div className="text-sm leading-snug line-clamp-2 break-words" style={{ color: 'var(--text)' }}>
+                    {t.title || shortUrl(t.url)}
+                  </div>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
-                  <div className="mt-3 flex gap-2 flex-wrap items-center">
-                    <ListenButton text={t.summary} enabled={listenEnabled} />
+      {selected && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={selected.title || shortUrl(selected.url)}
+          className="fixed inset-0 z-40 overflow-y-auto"
+          style={{ background: 'var(--bg-base)' }}
+        >
+          {/* Keyed so each video starts at the top. */}
+          <div key={entryKey(selected)} className="max-w-3xl mx-auto px-4 sm:px-8 py-6 space-y-4 text-xs">
+            <button
+              type="button"
+              onClick={closeVideo}
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] uppercase px-2.5 py-1.5 rounded cursor-pointer"
+              style={{ color: 'var(--text)', border: '1px solid var(--border)' }}
+            >
+              <ArrowLeft size={12} strokeWidth={2} />
+              Back
+            </button>
 
-                    {cached && !busy ? (
-                      <>
+            {thumbnailFor(selected.url) && (
+              <a href={selected.url} target="_blank" rel="noopener noreferrer" className="block max-w-md">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={thumbnailFor(selected.url)!} alt="" className="w-full aspect-video object-cover rounded" />
+              </a>
+            )}
+
+            <h2 className="text-lg font-bold leading-snug break-words" style={{ color: 'var(--text)' }}>
+              {selected.title || shortUrl(selected.url)}
+            </h2>
+
+            <div className="flex gap-3 items-center flex-wrap">
+              <a
+                href={selected.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-mono"
+                style={{ color: 'var(--cyan)' }}
+              >
+                <ExternalLink size={12} strokeWidth={2} />
+                Watch on YouTube
+              </a>
+              <span style={{ color: 'var(--text-dim)' }}>Summarised {relativeTime(selected.ts, now)}</span>
+            </div>
+
+            <div>
+              {(() => {
+                const a = analyses[videoIdFor(selected.url)];
+                const busy = a?.status === 'loading' || a?.status === 'streaming';
+                const cached = a?.status === 'done' && 'cachedAt' in a && a.cachedAt;
+                return (
+                  <>
+                    <div
+                      className="whitespace-pre-wrap leading-relaxed"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      {selected.summary}
+                    </div>
+
+                    <div className="mt-3 flex gap-2 flex-wrap items-center">
+                      <ListenButton text={selected.summary} enabled={listenEnabled} />
+
+                      {cached && !busy ? (
+                        <>
+                          <button
+                            type="button"
+                            title="Run the analysis again with the current wiki and model. The earlier one is kept if this fails."
+                            onClick={() => startAnalysis(selected)}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] uppercase px-2.5 py-1.5 rounded cursor-pointer"
+                            style={{
+                              color: ACCENT_COLOR,
+                              border: `1px solid ${ACCENT_COLOR}55`,
+                              background: `${ACCENT_COLOR}11`,
+                            }}
+                          >
+                            <RefreshCw size={11} strokeWidth={1.8} />
+                            Re-run Analysis
+                          </button>
+                          <span
+                            className="text-[10px] tracking-wider uppercase"
+                            style={{ color: 'var(--text-dim)' }}
+                          >
+                            Analysed {shortDate(a.cachedAt as string)}
+                          </span>
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          title="Run the analysis again with the current wiki and model. The earlier one is kept if this fails."
-                          onClick={() => startAnalysis(t)}
+                          onClick={() => (busy ? stopAnalysis(selected) : startAnalysis(selected))}
                           className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] uppercase px-2.5 py-1.5 rounded cursor-pointer"
                           style={{
                             color: ACCENT_COLOR,
@@ -481,160 +551,140 @@ export default function YouTubeTranscripts({ listenEnabled = false }: Props) {
                             background: `${ACCENT_COLOR}11`,
                           }}
                         >
-                          <RefreshCw size={11} strokeWidth={1.8} />
-                          Re-run Analysis
+                          {busy ? (
+                            <>
+                              <Square size={11} strokeWidth={2} />
+                              Stop
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles size={11} strokeWidth={1.8} />
+                              Analyse for Me
+                            </>
+                          )}
                         </button>
-                        <span
-                          className="text-[10px] tracking-wider uppercase"
-                          style={{ color: 'var(--text-dim)' }}
-                        >
-                          Analysed {shortDate(a.cachedAt as string)}
-                        </span>
-                      </>
-                    ) : (
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => (busy ? stopAnalysis(t) : startAnalysis(t))}
+                        onClick={() => handleDelete(selected)}
                         className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] uppercase px-2.5 py-1.5 rounded cursor-pointer"
                         style={{
-                          color: ACCENT_COLOR,
-                          border: `1px solid ${ACCENT_COLOR}55`,
-                          background: `${ACCENT_COLOR}11`,
+                          color: '#ff2d78',
+                          border: '1px solid #ff2d7855',
+                          background: '#ff2d7811',
                         }}
                       >
-                        {busy ? (
-                          <>
-                            <Square size={11} strokeWidth={2} />
-                            Stop
-                          </>
-                        ) : (
-                          <>
-                            <Sparkles size={11} strokeWidth={1.8} />
-                            Analyse for Me
-                          </>
-                        )}
+                        <Trash2 size={11} strokeWidth={1.8} />
+                        Delete
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(t)}
-                      className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] uppercase px-2.5 py-1.5 rounded cursor-pointer"
-                      style={{
-                        color: '#ff2d78',
-                        border: '1px solid #ff2d7855',
-                        background: '#ff2d7811',
-                      }}
-                    >
-                      <Trash2 size={11} strokeWidth={1.8} />
-                      Delete
-                    </button>
-
-                    {t.transcript && t.transcript.trim() !== '' && (
-                      transcriptKey === t.url ? (
-                        <button
-                          type="button"
-                          onClick={() => setTranscriptKey(null)}
-                          className="text-[11px] font-bold tracking-[0.2em] uppercase px-2 py-1 rounded"
-                          style={{
-                            color: 'var(--cyan)',
-                            border: '1px solid #00f5ff55',
-                            background: '#00f5ff11',
-                          }}
-                        >
-                          ▾ Hide transcript
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setTranscriptKey(t.url)}
-                          className="text-[11px] font-bold tracking-[0.2em] uppercase px-2 py-1 rounded"
-                          style={{
-                            color: 'var(--cyan)',
-                            border: '1px solid #00f5ff55',
-                            background: '#00f5ff11',
-                          }}
-                        >
-                          ▸ View full transcript
-                        </button>
-                      )
-                    )}
-                  </div>
-
-                  {a && a.status !== 'idle' && (
-                    <div
-                      className="mt-3 rounded p-3 text-[12px] leading-relaxed"
-                      style={{
-                        background: '#0a0e1aaa',
-                        border: `1px solid ${ACCENT_COLOR}55`,
-                        color: 'var(--text)',
-                      }}
-                    >
-                      <div className="flex items-center gap-2 mb-2">
-                        <Brain size={12} strokeWidth={2} style={{ color: ACCENT_COLOR }} />
-                        <span
-                          className="text-[10px] font-bold tracking-[0.2em] uppercase"
-                          style={{ color: ACCENT_COLOR }}
-                        >
-                          {prettifyModel('model' in a ? a.model : undefined)}
-                        </span>
-                        {a.status === 'loading' && (
-                          <span
-                            className="text-[10px] tracking-wider uppercase"
-                            style={{ color: 'var(--text-dim)' }}
+                      {selected.transcript && selected.transcript.trim() !== '' && (
+                        showTranscript ? (
+                          <button
+                            type="button"
+                            onClick={() => setShowTranscript(false)}
+                            className="text-[11px] font-bold tracking-[0.2em] uppercase px-2 py-1 rounded"
+                            style={{
+                              color: 'var(--cyan)',
+                              border: '1px solid #00f5ff55',
+                              background: '#00f5ff11',
+                            }}
                           >
-                            warming up…
-                          </span>
-                        )}
-                        {a.status === 'streaming' && (
-                          <span
-                            className="text-[10px] tracking-wider uppercase animate-pulse"
-                            style={{ color: 'var(--text-dim)' }}
+                            ▾ Hide transcript
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShowTranscript(true)}
+                            className="text-[11px] font-bold tracking-[0.2em] uppercase px-2 py-1 rounded"
+                            style={{
+                              color: 'var(--cyan)',
+                              border: '1px solid #00f5ff55',
+                              background: '#00f5ff11',
+                            }}
                           >
-                            streaming…
-                          </span>
-                        )}
-                      </div>
-
-                      {'wikiPages' in a && a.wikiPages && a.wikiPages.length > 0 && (
-                        <div
-                          className="mb-2 text-[10px] tracking-wider"
-                          style={{ color: 'var(--text-dim)' }}
-                        >
-                          Wiki pages used: {a.wikiPages.join(' · ')}
-                        </div>
-                      )}
-
-                      {a.status === 'error' ? (
-                        <div style={{ color: 'var(--pink)' }}>Error: {a.message}</div>
-                      ) : 'text' in a && a.text ? (
-                        <MarkdownBlock content={a.text} />
-                      ) : (
-                        <div style={{ color: 'var(--text-dim)' }}>
-                          Routing this transcript to the best available model…
-                        </div>
+                            ▸ View full transcript
+                          </button>
+                        )
                       )}
                     </div>
-                  )}
 
-                  {transcriptKey === t.url && t.transcript && (
-                    <pre
-                      className="mt-3 whitespace-pre-wrap leading-relaxed font-mono text-[11px] p-3 rounded overflow-y-auto"
-                      style={{
-                        color: 'var(--text-muted)',
-                        background: '#00000033',
-                        border: '1px solid var(--border)',
-                        maxHeight: '24rem',
-                      }}
-                    >
-                      {t.transcript}
-                    </pre>
-                  )}
-                </div>
-              )}
+                    {a && a.status !== 'idle' && (
+                      <div
+                        className="mt-3 rounded p-3 text-[12px] leading-relaxed"
+                        style={{
+                          background: '#0a0e1aaa',
+                          border: `1px solid ${ACCENT_COLOR}55`,
+                          color: 'var(--text)',
+                        }}
+                      >
+                        <div className="flex items-center gap-2 mb-2">
+                          <Brain size={12} strokeWidth={2} style={{ color: ACCENT_COLOR }} />
+                          <span
+                            className="text-[10px] font-bold tracking-[0.2em] uppercase"
+                            style={{ color: ACCENT_COLOR }}
+                          >
+                            {prettifyModel('model' in a ? a.model : undefined)}
+                          </span>
+                          {a.status === 'loading' && (
+                            <span
+                              className="text-[10px] tracking-wider uppercase"
+                              style={{ color: 'var(--text-dim)' }}
+                            >
+                              warming up…
+                            </span>
+                          )}
+                          {a.status === 'streaming' && (
+                            <span
+                              className="text-[10px] tracking-wider uppercase animate-pulse"
+                              style={{ color: 'var(--text-dim)' }}
+                            >
+                              streaming…
+                            </span>
+                          )}
+                        </div>
+
+                        {'wikiPages' in a && a.wikiPages && a.wikiPages.length > 0 && (
+                          <div
+                            className="mb-2 text-[10px] tracking-wider"
+                            style={{ color: 'var(--text-dim)' }}
+                          >
+                            Wiki pages used: {a.wikiPages.join(' · ')}
+                          </div>
+                        )}
+
+                        {a.status === 'error' ? (
+                          <div style={{ color: 'var(--pink)' }}>Error: {a.message}</div>
+                        ) : 'text' in a && a.text ? (
+                          <MarkdownBlock content={a.text} />
+                        ) : (
+                          <div style={{ color: 'var(--text-dim)' }}>
+                            Routing this transcript to the best available model…
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {showTranscript && selected.transcript && (
+                      <pre
+                        className="mt-3 whitespace-pre-wrap leading-relaxed font-mono text-[11px] p-3 rounded overflow-y-auto"
+                        style={{
+                          color: 'var(--text-muted)',
+                          background: '#00000033',
+                          border: '1px solid var(--border)',
+                          maxHeight: '24rem',
+                        }}
+                      >
+                        {selected.transcript}
+                      </pre>
+                    )}
+                  </>
+                );
+              })()}
             </div>
-          );
-        })
+          </div>
+        </div>
       )}
     </div>
   );
